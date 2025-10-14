@@ -55,11 +55,96 @@ Observed weekly and monthly sales patterns across stores.
 
 Interpreted the influence of oil prices and transaction counts on overall sales.
 
+# Deep Learning — Time Series Forecasting (PyTorch)
+
+This folder/notebook contains the Deep Learning extension to the *Corporación Favorita* time series forecasting task.  
+It complements the LightGBM baseline and demonstrates production-minded steps for training, evaluating and running inference on large test sets.
+
+---
+
+## Quick summary
+
+- **Goal:** Forecast daily store-family sales using historical sales, promotions, transactions and external features (oil price, calendar features).
+- **Model:** PyTorch feedforward (or recurrent) neural network trained on engineered time-series features (lag_1, lag_3, lag_7, rolling_mean_7, day_of_week, month, plus categorical encodings).
+- **Key engineering:** memory-safe inference for large test sets (>1M rows) via group-wise sequential feature building and batch prediction.
+- **Metric:** RMSLE (Root Mean Squared Logarithmic Error) used for validation.
+
+---
+
+## Files in this folder
+
+- `Timeseries_ML.ipynb` — Notebook with end-to-end pipeline: preprocessing → feature engineering → LightGBM → Deep Learning training → batch inference on large test set.
+- `model/` — (recommended) directory to store trained PyTorch model files: `model.pt`
+- `artifacts/` — (recommended) directory for preprocessing objects:
+  - `scaler_X.joblib` — fitted StandardScaler for input features
+  - `scaler_y.joblib` — (optional) fitted scaler for target
+  - `label_encoders.pkl` — mapping of categorical encoders
+- `README.md` — This document (Deep Learning section)
+
+> **Note:** model and artifact files are binary and can be large. Use Git LFS for storing them in the repo (instructions below).
+
+---
+
+## How the DL pipeline works (high level)
+
+1. **Preprocessing**
+   - Load `train.csv` and `test.csv`.
+   - Convert `date` to `datetime`.
+   - Encode categorical columns (`store_nbr`, `family`) using `LabelEncoder` fitted on training data. Unseen categories in `test` are handled safely (map to `unknown` or a fallback).
+   - Create time features: `Day_of_week`, `Month`.
+
+2. **Feature Engineering (Train only)**
+   - Sort by `['store_nbr', 'family', 'date']`.
+   - Create lag features: `lag_1`, `lag_3`, `lag_7`.
+   - Create rolling mean: `rolling_mean_7` (shifted so current day is not used).
+   - Drop rows that don't have enough history for lag features (or fill appropriately).
+
+3. **Scaling**
+   - Fit `StandardScaler` on training features (`scaler_X`) and persist it with `joblib`.
+   - (Optionally) fit `scaler_y` on target if target scaling used.
+
+4. **Model**
+   - PyTorch feedforward network (example):
+     ```py
+     class SalesForecastNN(nn.Module):
+         def __init__(self, input_dim):
+             super().__init__()
+             self.model = nn.Sequential(
+                 nn.Linear(input_dim, 128),
+                 nn.ReLU(),
+                 nn.Dropout(0.2),
+                 nn.Linear(128, 64),
+                 nn.ReLU(),
+                 nn.Dropout(0.2),
+                 nn.Linear(64, 1)
+             )
+         def forward(self, x):
+             return self.model(x)
+     ```
+   - Trained with `Adam` optimizer and MSE or RMSLE-based loss. Training via `DataLoader` to stream batches.
+
+5. **Validation**
+   - Evaluate with `RMSLE` on a holdout validation split (or time-series split). Compare LightGBM vs DL performances.
+
+6. **Memory-safe Inference (Large test set)**
+   - Do **not** build the entire test feature matrix at once.
+   - Strategy used:
+     - Build a per-group (`store_nbr`, `family`) **history deque** from the end of `train` (last 7 sales).
+     - Iterate group-by-group through sorted `test` rows, build per-row features using the group history, scale features, predict in small batches, append predicted values to the group's history (so subsequent test rows use previous predictions as lags).
+     - This keeps peak memory low and avoids building a huge in-memory feature matrix.
+   - Tools: `scaler_X.transform()` on small batches, `torch.no_grad()` for inference, batch size adjustable (e.g., 1024).
+
+7. **Save predictions**
+   - Predictions are attached to `test['predicted_sales']` and can be exported as CSV with only key columns: `id, date, store_nbr, family, predicted_sales`.
+
+---
+
 ### 🛠️ Tech Stack
 
 Language: Python
 
-Libraries: Pandas, NumPy, Matplotlib, Seaborn, Ticker, Datetime
+Libraries: Pandas, NumPy, Matplotlib, Seaborn, Ticker, Datetime, torch.nn, torch.optim, sklearn, os
+
 
 Environment: Jupyter Notebook
 
